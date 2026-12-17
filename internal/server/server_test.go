@@ -107,3 +107,39 @@ func TestKick(t *testing.T) {
 		t.Fatal("connection should close after kick")
 	}
 }
+
+func TestWatchdogStopsPlay(t *testing.T) {
+	_, url := start(t)
+	c, err := dial(t, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	send(t, c, "DA D1 E1")
+	send(t, c, `SW S1 T100 L0 B"V30"`)
+	if got := send(t, c, "PL S1 D1"); got != "ok" {
+		t.Fatal(got)
+	}
+	// Keep it alive for 1.5 s with BK, then go quiet.
+	for range 5 {
+		time.Sleep(300 * time.Millisecond)
+		send(t, c, "BK")
+	}
+	if got := send(t, c, "DQ D1"); !strings.Contains(got, "playing:1") {
+		t.Fatalf("fed watchdog should keep playing: %s", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal("no timeout event:", err)
+		}
+		if strings.HasPrefix(string(data), "ev timeout S1") {
+			break
+		}
+	}
+	if got := send(t, c, "DQ D1"); !strings.Contains(got, "playing:0 ") {
+		t.Fatalf("play should stop after the watchdog: %s", got)
+	}
+}

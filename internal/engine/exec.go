@@ -21,8 +21,8 @@ func fail(code int, format string, args ...any) *cerr {
 var allowed = map[string]string{
 	"PL": "SDGALRIOK", "PV": "SDGALRIOK", "PD": "SDGALRIOK",
 	"PP": "SDG", "PR": "SDG", "PS": "SDG", "XX": "",
-	"CW": "CBTWX", "CN": "CWX", "CC": "C", "CD": "C", "CL": "C",
-	"SL": "SCWVH", "SR": "S", "SW": "SBTW", "SN": "SW", "SM": "SV", "SH": "SH",
+	"CW": "CBTWXL", "CN": "CWX", "CC": "C", "CD": "C", "CL": "C",
+	"SL": "SCWVH", "SR": "S", "SW": "SBTWL", "SN": "SW", "SM": "SV", "SH": "SH",
 	"SE": "SE", "SC": "S", "SI": "S",
 	"DI": "DGV", "DL": "DGV", "DB": "DGV", "DR": "DGV", "DC": "DGMV", "DE": "DGV",
 	"DO": "DGME", "DA": "DGE", "DQ": "DG",
@@ -30,9 +30,13 @@ var allowed = map[string]string{
 	"BO": "V", "BV": "V", "BR": "V", "BI": "V",
 }
 
-// Exec runs one parsed command and returns its reply data (key:value pairs)
-// or an error. Session commands (BH, BK, BW) are handled by the server.
-func (e *Engine) Exec(c *control.Command) ([]string, *cerr) {
+// Exec runs one parsed command for the app (owner 0) and returns its reply
+// data (key:value pairs) or an error.
+func (e *Engine) Exec(c *control.Command) ([]string, *cerr) { return e.ExecAs(c, 0) }
+
+// ExecAs runs a command for a client; plays it starts belong to that client.
+// Session commands (BH, BK, BW) are handled by the server.
+func (e *Engine) ExecAs(c *control.Command, owner int) ([]string, *cerr) {
 	letters, ok := allowed[c.Code]
 	if !ok {
 		return nil, fail(control.EUnknownCode, "unknown code %s", c.Code)
@@ -48,7 +52,7 @@ func (e *Engine) Exec(c *control.Command) ([]string, *cerr) {
 	}
 	switch c.Code[0] {
 	case 'P':
-		return e.execPlay(c)
+		return e.execPlay(c, owner)
 	case 'C':
 		return e.execCue(c)
 	case 'S':
@@ -187,6 +191,18 @@ func cycleWord(c *control.Command) (float64, *cerr) {
 	return t, nil
 }
 
+// loopsWord reads L (0 = repeat until stopped); def when absent.
+func loopsWord(c *control.Command, def int) (int, *cerr) {
+	l, ok, err := intWord(c, 'L', 0, 10000)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return def, nil
+	}
+	return l, nil
+}
+
 func (e *Engine) execCue(c *control.Command) ([]string, *cerr) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -212,7 +228,7 @@ func (e *Engine) execCue(c *control.Command) ([]string, *cerr) {
 			return nil, fail(control.ECueNotFound, "cue not found C%s", strconv.Quote(id))
 		}
 		return []string{"C" + strconv.Quote(lc.ID), "W" + strconv.Quote(lc.Name), "X" + strconv.Quote(lc.Description),
-			fmt.Sprintf("T%g", lc.CycleMs), "B" + strconv.Quote(lc.Body)}, nil
+			fmt.Sprintf("T%g", lc.CycleMs), fmt.Sprintf("L%d", lc.Loops), "B" + strconv.Quote(lc.Body)}, nil
 	}
 	if !hasID || id == "" {
 		return nil, fail(control.EBadWord, "%s needs C", c.Code)
@@ -236,10 +252,14 @@ func (e *Engine) execCue(c *control.Command) ([]string, *cerr) {
 		}
 		lc := e.library[id]
 		if lc == nil {
-			lc = &LibraryCue{ID: id}
+			lc = &LibraryCue{ID: id, Loops: 1}
 			e.library[id] = lc
 		}
-		lc.Body, lc.CycleMs = body, cyc
+		loops, err := loopsWord(c, lc.Loops)
+		if err != nil {
+			return nil, err
+		}
+		lc.Body, lc.CycleMs, lc.Loops = body, cyc, loops
 		if w, ok, err := str(c, 'W'); err != nil {
 			return nil, err
 		} else if ok {
@@ -349,7 +369,7 @@ func (e *Engine) execSlot(c *control.Command) ([]string, *cerr) {
 		if err != nil {
 			return nil, err
 		}
-		s.Body, s.CycleMs, s.Source, s.LibID, s.parsed = lc.Body, lc.CycleMs, FromLibrary, lc.ID, parsed
+		s.Body, s.CycleMs, s.Source, s.LibID, s.parsed, s.Loops = lc.Body, lc.CycleMs, FromLibrary, lc.ID, parsed, lc.Loops
 		s.Name = lc.Name
 		if w, ok, err := str(c, 'W'); err != nil {
 			return nil, err
@@ -374,7 +394,7 @@ func (e *Engine) execSlot(c *control.Command) ([]string, *cerr) {
 		if perr != nil {
 			return nil, perr
 		}
-		s.Body, s.CycleMs, s.parsed = lc.Body, lc.CycleMs, parsed
+		s.Body, s.CycleMs, s.parsed, s.Loops = lc.Body, lc.CycleMs, parsed, lc.Loops
 	case "SW":
 		body, ok, err := str(c, 'B')
 		if err != nil || !ok {
@@ -388,7 +408,11 @@ func (e *Engine) execSlot(c *control.Command) ([]string, *cerr) {
 		if err != nil {
 			return nil, err
 		}
-		s.Body, s.CycleMs, s.Source, s.LibID, s.parsed = body, cyc, FromAPI, "", parsed
+		loops, err := loopsWord(c, 1)
+		if err != nil {
+			return nil, err
+		}
+		s.Body, s.CycleMs, s.Source, s.LibID, s.parsed, s.Loops = body, cyc, FromAPI, "", parsed, loops
 		if w, ok, err := str(c, 'W'); err != nil {
 			return nil, err
 		} else if ok {
@@ -427,7 +451,7 @@ func (e *Engine) execSlot(c *control.Command) ([]string, *cerr) {
 		for _, d := range e.devices {
 			d.player.stopSlot(n)
 		}
-		*s = Slot{Num: n, Enabled: true, Max: 100}
+		*s = Slot{Num: n, Enabled: true, Max: 100, Loops: 1}
 	}
 	return nil, nil
 }
@@ -455,7 +479,7 @@ func slotInfo(s *Slot) []string {
 	return []string{
 		fmt.Sprintf("S%d", s.Num), "W" + strconv.Quote(s.Name), "C" + strconv.Quote(s.LibID),
 		"source:" + src, fmt.Sprintf("locked:%d", b2i(s.Locked)), fmt.Sprintf("max:%d", s.Max),
-		fmt.Sprintf("handling:%d", s.Handling), fmt.Sprintf("enabled:%d", b2i(s.Enabled)),
+		fmt.Sprintf("handling:%d", s.Handling), fmt.Sprintf("loops:%d", s.Loops), fmt.Sprintf("enabled:%d", b2i(s.Enabled)),
 		"B" + strconv.Quote(s.Body),
 	}
 }

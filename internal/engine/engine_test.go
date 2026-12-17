@@ -156,3 +156,59 @@ func TestStopAllKeepsArmed(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepeatUntilStopped(t *testing.T) {
+	h, drivers := newHarness(t, 1)
+	h.must("DA D1 E1", "ok")
+	h.must(`CW C"buzz" T100 L0 B"V30"`, "ok period:1")
+	h.must(`SL S1 C"buzz"`, "ok")
+	if got := h.do("SI S1"); !strings.Contains(got, "loops:0") {
+		t.Fatalf("slot should copy the cue's loop count: %s", got)
+	}
+	h.must("PL S1 D1", "ok")
+	time.Sleep(450 * time.Millisecond)
+	h.must("PS S1", "ok")
+	h.waitEvent("ev stop S1")
+	n := len(drivers[0].Calls())
+	if n < 3 {
+		t.Fatalf("want several loops before stop, got %d calls", n)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if after := len(drivers[0].Calls()); after != n && after != n+1 { // +1: the stop itself
+		t.Fatalf("still sending after stop: %d -> %d", n, after)
+	}
+}
+
+func TestRepeatCutAtMaxCueLength(t *testing.T) {
+	h, drivers := newHarness(t, 1)
+	h.must("DA D1 E1", "ok")
+	h.must("DL D1 V300", "ok")
+	h.must(`SW S1 T100 L0 B"V30"`, "ok")
+	h.must("PL S1 D1", "ok")
+	h.waitEvent("ev end S1")
+	if n := len(drivers[0].Calls()); n != 3 {
+		t.Fatalf("want 3 loops in 300 ms, got %d", n)
+	}
+}
+
+func TestStopOwnerTimeout(t *testing.T) {
+	h, _ := newHarness(t, 2)
+	h.must("DA D1,2 E1", "ok")
+	h.must(`SW S1 T100 L0 B"V30"`, "ok")
+	run := func(owner int, line string) {
+		c, _ := control.Parse(line)
+		if _, err := h.e.ExecAs(c, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(7, "PL S1 D1")
+	run(8, "PL S1 D2")
+	h.waitEvent("ev start S1")
+	if !h.e.StopOwner(7, true) {
+		t.Fatal("owner 7 had a play")
+	}
+	h.waitEvent(`ev timeout S1 C"" D1`)
+	if got := h.do("DQ D2"); !strings.Contains(got, "playing:1") {
+		t.Fatalf("other client's play must keep running: %s", got)
+	}
+}

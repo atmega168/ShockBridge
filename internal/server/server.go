@@ -21,6 +21,10 @@ import (
 // ProtocolVersion is reported by BH.
 const ProtocolVersion = 1
 
+// DefaultWatchdog is how long a client may stay silent before the plays it
+// started stop. BW changes it per client; any line or BK resets it.
+const DefaultWatchdog = time.Second
+
 // ClientInfo describes one connected client.
 type ClientInfo struct {
 	ID          int
@@ -95,9 +99,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.nextID++
 	c := &client{
-		info:   ClientInfo{ID: s.nextID, Addr: r.RemoteAddr, Since: time.Now()},
-		out:    make(chan string, 256),
-		cancel: cancel,
+		info:     ClientInfo{ID: s.nextID, Addr: r.RemoteAddr, Since: time.Now()},
+		out:      make(chan string, 256),
+		cancel:   cancel,
+		watchdog: DefaultWatchdog,
+		lastLine: time.Now(),
 	}
 	s.clients[c.info.ID] = c
 	s.mu.Unlock()
@@ -111,6 +117,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	defer func() {
 		unsub()
+		s.eng.StopOwner(c.info.ID, false) // plays end with the client that started them
 		s.mu.Lock()
 		delete(s.clients, c.info.ID)
 		s.mu.Unlock()
@@ -162,7 +169,8 @@ func (s *Server) writer(ctx context.Context, conn *websocket.Conn, c *client) {
 	}
 }
 
-// watch stops all output when a client with a watchdog goes quiet.
+// watch stops the plays a client started when it goes quiet for longer than
+// its watchdog. The client stays connected; its next line re-arms the watchdog.
 func (s *Server) watch(ctx context.Context, c *client) {
 	t := time.NewTicker(50 * time.Millisecond)
 	defer t.Stop()
@@ -174,12 +182,10 @@ func (s *Server) watch(ctx context.Context, c *client) {
 			c.mu.Lock()
 			wd, last := c.watchdog, c.lastLine
 			c.mu.Unlock()
-			if wd > 0 && time.Since(last) > wd {
-				s.log.Warn("watchdog expired, stopping all", "client", c.info.ID)
-				c.mu.Lock()
-				c.watchdog = 0
-				c.mu.Unlock()
-				s.eng.StopAll()
+			if time.Since(last) > wd {
+				if s.eng.StopOwner(c.info.ID, true) {
+					s.log.Warn("watchdog expired, stopped this client's playback", "client", c.info.ID)
+				}
 			}
 		}
 	}
@@ -207,8 +213,8 @@ func (s *Server) handle(c *client, line string) string {
 		return control.OK(cmd.ID)
 	case "BW":
 		v, ok := cmd.Words['T']
-		if !ok || v.Kind != control.KindNumber || v.Num < 0 {
-			return control.Err(cmd.ID, &control.Error{Code: control.EBadWord, Msg: "BW needs T ms"})
+		if !ok || v.Kind != control.KindNumber || v.Num < 100 || v.Num > 600000 {
+			return control.Err(cmd.ID, &control.Error{Code: control.EBadWord, Msg: "BW needs T 100 to 600000 ms"})
 		}
 		c.mu.Lock()
 		c.watchdog = time.Duration(v.Num) * time.Millisecond
@@ -216,7 +222,7 @@ func (s *Server) handle(c *client, line string) string {
 		c.mu.Unlock()
 		return control.OK(cmd.ID)
 	}
-	kv, cerr := s.eng.Exec(cmd)
+	kv, cerr := s.eng.ExecAs(cmd, c.info.ID)
 	if cerr != nil {
 		return control.Err(cmd.ID, cerr)
 	}

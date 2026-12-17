@@ -14,6 +14,8 @@ go run ./cmd/shockbridge -mock 2 -v
 
 The control API listens on `ws://127.0.0.1:47170`. Each WebSocket text message is one line; every line gets one `ok` or `err` reply, and `ev` lines arrive in between.
 
+Playback belongs to the client that started it and runs only while that client keeps talking: any line, or `BK`, resets a 1000 ms watchdog (`BW T<ms>` changes it). When the watchdog expires the client's playback stops with `ev timeout`; disconnecting stops it too. `L0` repeats a slot until `PS`, `XX`, the watchdog or the device's max cue length stops it. A cue can carry a default loop count (`CW ... L0`), which a slot copies when loaded.
+
 ```text
 > BH W"Test console" N1
 < ok N1 name:ShockBridge version:0.1.0 proto:1 client:1

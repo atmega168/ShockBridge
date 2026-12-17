@@ -12,11 +12,14 @@ import (
 
 // devicePlan is the rendered output for one device of one play request.
 type devicePlan struct {
-	dev   *Device
-	segs  []Segment
-	notes []Note
-	worst float64 // worst-case shock dose
-	endMs int
+	dev      *Device
+	segs     []Segment // first loop, for dry runs
+	notes    []Note    // first loop
+	worst    float64   // worst-case shock dose over all loops (one period for L0 without DL)
+	loops    int       // 0 = repeat until stopped
+	periodMs int
+	maxMs    int                        // device max cue length, 0 = none
+	render   func() ([]Segment, []Note) // one period with fresh random rolls
 }
 
 // playRequest is a resolved PL, PV or PD.
@@ -111,12 +114,9 @@ func (e *Engine) resolvePlay(c *control.Command) (*playRequest, *cerr) {
 	if !s.Enabled {
 		return nil, fail(control.ESlotEmpty, "slot S%d is disabled", n)
 	}
-	loops, _, err := intWord(c, 'L', 0, 10000)
+	loops, err := loopsWord(c, s.Loops)
 	if err != nil {
 		return nil, err
-	}
-	if !c.Has('L') {
-		loops = 1
 	}
 	rate, hasRate, err := num(c, 'R', 0.01, 100)
 	if err != nil {
@@ -172,26 +172,16 @@ func (e *Engine) resolvePlay(c *control.Command) (*playRequest, *cerr) {
 		if !d.Armed {
 			return nil, fail(control.EDisarmed, "device D%d is disarmed", d.Num)
 		}
-		l := loops
-		if l == 0 { // until stopped: as many periods as the max cue length allows
-			if d.MaxCueMs <= 0 {
-				l = 1000
-			} else {
-				l = max(1, int(float64(d.MaxCueMs)/periodMs))
-			}
-		} else if d.MaxCueMs > 0 && periodMs*float64(l) > float64(d.MaxCueMs) {
-			return nil, fail(control.ETooLong, "cue length %.0f ms is over D%d max %d ms", periodMs*float64(l), d.Num, d.MaxCueMs)
+		if loops > 0 && d.MaxCueMs > 0 && periodMs*float64(loops) > float64(d.MaxCueMs) {
+			return nil, fail(control.ETooLong, "cue length %.0f ms is over D%d max %d ms", periodMs*float64(loops), d.Num, d.MaxCueMs)
 		}
 		wantCh := map[string]bool{}
 		for _, ch := range byDev[d.Num] {
 			wantCh[ch] = true
 		}
-		dp := &devicePlan{dev: d, endMs: int(math.Round(periodMs * float64(l)))}
-		for _, worst := range []bool{true, false} {
-			evs, cerrc := s.parsed.Compile(cue.Options{CycleMs: cycleMs, Loops: l, Worst: worst, Seed: e.nextSeed()})
-			if cerrc != nil {
-				return nil, fail(control.ECueParse, "%v", cerrc)
-			}
+		renderOne := func(worst bool) ([]Segment, []Note) {
+			e.seed++
+			evs, _ := s.parsed.Compile(cue.Options{CycleMs: cycleMs, Loops: 1, Worst: worst, Seed: e.seed})
 			var mine []cue.Event
 			for _, ev := range evs {
 				if wantCh[ev.Channel] && d.Allowed[ev.Mode] {
@@ -202,12 +192,24 @@ func (e *Engine) resolvePlay(c *control.Command) (*playRequest, *cerr) {
 			if d.MaxShockMs > 0 {
 				segs = capShock(segs, d.MaxShockMs)
 			}
-			if worst {
-				dp.worst = TotalDose(segs)
-			} else {
-				dp.segs, dp.notes = segs, notes
+			return segs, notes
+		}
+		dp := &devicePlan{dev: d, loops: loops, periodMs: int(math.Round(periodMs)), maxMs: d.MaxCueMs}
+		dp.render = func() ([]Segment, []Note) {
+			e.mu.Lock() // seed counter
+			defer e.mu.Unlock()
+			return renderOne(false)
+		}
+		worstSegs, _ := renderOne(true)
+		n := loops
+		if n == 0 {
+			n = 1
+			if d.MaxCueMs > 0 {
+				n = max(1, int(math.Ceil(float64(d.MaxCueMs)/periodMs)))
 			}
 		}
+		dp.worst = TotalDose(worstSegs) * float64(n)
+		dp.segs, dp.notes = renderOne(false)
 		req.plans = append(req.plans, dp)
 	}
 	return req, nil
@@ -223,12 +225,7 @@ func capShock(segs []Segment, maxMs int) []Segment {
 	return segs
 }
 
-func (e *Engine) nextSeed() int64 {
-	e.seed++
-	return e.seed
-}
-
-func (e *Engine) execPlay(c *control.Command) ([]string, *cerr) {
+func (e *Engine) execPlay(c *control.Command, owner int) ([]string, *cerr) {
 	switch c.Code {
 	case "PP", "PR", "PS":
 		return e.execTransport(c)
@@ -300,7 +297,8 @@ func (e *Engine) execPlay(c *control.Command) ([]string, *cerr) {
 	}
 	e.mu.Unlock()
 	for _, dp := range req.plans {
-		pl := &plan{slot: req.slot.Num, cueName: name, priority: req.priority, segs: dp.segs, endMs: dp.endMs}
+		pl := &plan{slot: req.slot.Num, cueName: name, priority: req.priority, owner: owner,
+			first: dp.segs, render: dp.render, loops: dp.loops, periodMs: dp.periodMs, maxMs: dp.maxMs}
 		if verbose >= 1 {
 			for _, n := range dp.notes {
 				e.emit(noteLine(pl, dp.dev.Num, n))

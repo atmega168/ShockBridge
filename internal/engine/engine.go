@@ -26,6 +26,7 @@ const (
 type LibraryCue struct {
 	ID, Name, Description, Body string
 	CycleMs                     float64
+	Loops                       int // default loop count; 0 = repeat until stopped
 }
 
 // Source is where a slot's cue came from.
@@ -48,6 +49,7 @@ type Slot struct {
 	Enabled  bool
 	Max      int
 	Handling Handling
+	Loops    int // default loop count for PL; 0 = repeat until stopped
 
 	parsed *cue.Cue
 }
@@ -203,6 +205,21 @@ func (e *Engine) StopAll() {
 	e.emit("ev stopall")
 }
 
+// StopOwner stops every play started by one client. With timeout set, the
+// stopped plays report "ev timeout" instead of "ev stop".
+func (e *Engine) StopOwner(owner int, timeout bool) bool {
+	e.mu.Lock()
+	devs := e.deviceList()
+	e.mu.Unlock()
+	hit := false
+	for _, d := range devs {
+		if d.player.stopOwner(owner, timeout) {
+			hit = true
+		}
+	}
+	return hit
+}
+
 // Close stops all output and releases drivers.
 func (e *Engine) Close() {
 	e.StopAll()
@@ -226,7 +243,7 @@ func (e *Engine) deviceList() []*Device {
 func (e *Engine) slot(n int) *Slot {
 	s, ok := e.slots[n]
 	if !ok {
-		s = &Slot{Num: n, Enabled: true, Max: 100}
+		s = &Slot{Num: n, Enabled: true, Max: 100, Loops: 1}
 		e.slots[n] = s
 	}
 	return s
