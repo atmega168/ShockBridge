@@ -24,9 +24,12 @@ const (
 
 // LibraryCue is a saved cue.
 type LibraryCue struct {
-	ID, Name, Description, Body string
-	CycleMs                     float64
-	Loops                       int // default loop count; 0 = repeat until stopped
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Body        string  `json:"body"`
+	CycleMs     float64 `json:"cycle_ms"`
+	Loops       int     `json:"loops"` // default loop count; 0 = repeat until stopped
 }
 
 // Source is where a slot's cue came from.
@@ -50,6 +53,10 @@ type Slot struct {
 	Max      int
 	Handling Handling
 	Loops    int // default loop count for PL; 0 = repeat until stopped
+
+	// Where the app plays the slot when triggered from the GUI.
+	TargetDevices []int
+	TargetGroup   string
 
 	parsed *cue.Cue
 }
@@ -137,7 +144,7 @@ func New() *Engine {
 		subs:    map[int]func(string){},
 		now:     time.Now,
 		Name:    "ShockBridge",
-		Version: "0.1.0",
+		Version: version,
 	}
 }
 
@@ -289,3 +296,6 @@ func (e *Engine) SetGroup(name string, nums []int) error {
 	e.groups[name] = append([]int(nil), nums...)
 	return nil
 }
+
+// version is set at build time with -ldflags "-X .../internal/engine.version=1.2.3".
+var version = "0.1.0"

@@ -35,6 +35,9 @@ type Settings struct {
 	Accounts []Account `json:"accounts"`
 	Devices  []Device  `json:"devices"`
 	Groups   []Group   `json:"groups,omitempty"`
+
+	StopAllHotkey string             `json:"stop_all_hotkey,omitempty"` // for example CmdOrCtrl+Shift+X
+	Slots         []engine.SlotState `json:"slots,omitempty"`
 }
 
 // Account is one login to a service. Many accounts per service are allowed.
@@ -179,24 +182,40 @@ func (s *Settings) Validate() error {
 
 // Build creates engine devices with their drivers. Secrets come from store.
 func (s *Settings) Build(store secrets.Store, userAgent string) ([]engine.DeviceConfig, error) {
-	accounts := map[string]Account{}
-	for _, a := range s.Accounts {
-		accounts[a.ID] = a
-	}
 	var out []engine.DeviceConfig
 	for _, d := range s.Devices {
-		drv, err := driverFor(d, accounts[d.Account], store, userAgent)
+		dc, err := s.BuildDevice(d, store, userAgent)
 		if err != nil {
-			return nil, fmt.Errorf("device %d (%s): %w", d.Num, d.Name, err)
+			return nil, err
 		}
-		out = append(out, engine.DeviceConfig{
-			Num: d.Num, Name: d.Name, Driver: drv,
-			MinIntervalMs: d.IntervalMs, MaxCueMs: d.MaxCueMs,
-			Caps:       engine.Caps{Shock: d.CapShock, Vibrate: d.CapVibrate},
-			DoseBudget: d.DoseBudget, CooldownRate: d.Cooldown,
-		})
+		out = append(out, dc)
 	}
 	return out, nil
+}
+
+// BuildDevice creates one engine device with its driver.
+func (s *Settings) BuildDevice(d Device, store secrets.Store, userAgent string) (engine.DeviceConfig, error) {
+	var acc Account
+	for _, a := range s.Accounts {
+		if a.ID == d.Account {
+			acc = a
+		}
+	}
+	drv, err := driverFor(d, acc, store, userAgent)
+	if err != nil {
+		return engine.DeviceConfig{}, fmt.Errorf("device %d (%s): %w", d.Num, d.Name, err)
+	}
+	return engine.DeviceConfig{
+		Num: d.Num, Name: d.Name, Driver: drv,
+		MinIntervalMs: d.IntervalMs, MaxCueMs: d.MaxCueMs,
+		Caps:       engine.Caps{Shock: d.CapShock, Vibrate: d.CapVibrate},
+		DoseBudget: d.DoseBudget, CooldownRate: d.Cooldown,
+	}, nil
+}
+
+// CuesPath is the cue library file next to the settings file.
+func CuesPath(settingsPath string) string {
+	return filepath.Join(filepath.Dir(settingsPath), "cues.txt")
 }
 
 func driverFor(d Device, a Account, store secrets.Store, ua string) (device.Driver, error) {

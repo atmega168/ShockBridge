@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShockBridge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside class="nav">
+  <div class="brand">ShockBridge</div>
+  <nav id="nav">
+    <a data-page="dashboard" class="active">Dashboard</a>
+    <a data-page="slots">Cue slots</a>
+    <a data-page="cues">Cue library</a>
+    <a data-page="devices">Devices</a>
+    <a data-page="groups">Device groups</a>
+    <a data-page="accounts">Accounts</a>
+    <a data-page="settings">Settings</a>
+    <a data-page="activity">Activity</a>
+  </nav>
+  <div class="ver" id="version"></div>
+</aside>
+<main>
+  <header class="top">
+    <h1 id="title">Dashboard</h1>
+    <div class="actions">
+      <button id="pause" class="secondary" title="Hold all playback where it is">Pause all</button>
+      <button id="stopall" class="danger" title="Stops every device now. Devices stay armed.">Stop all</button>
+    </div>
+  </header>
+  <div id="toast" class="toast hidden"></div>
+  <section id="page"></section>
+</main>
+<div id="modal" class="modal hidden"><div class="card" id="modalBody"></div></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
