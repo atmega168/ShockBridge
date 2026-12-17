@@ -2,7 +2,7 @@
 
 Local bridge app that plays timed cues on PiShock and OpenShock devices, with per-device limits and a dose budget. Runs in the tray or headless.
 
-**Status:** early development. This build is headless and only drives mock devices.
+**Status:** early development. This build is headless. It drives OpenShock and PiShock devices over their cloud HTTP APIs, and mock devices for testing.
 
 ## Run
 
@@ -31,6 +31,34 @@ The control API listens on `ws://127.0.0.1:47170`. Each WebSocket text message i
 < ev end S1 C"hit" D1
 ```
 
+## Settings
+
+Devices come from `settings.json` in the user config folder (`-settings` to use another file). Keys are not in this file: each account's key lives in the system keyring.
+
+```json
+{
+  "accounts": [
+    {"id": "home", "name": "Home", "service": "openshock"},
+    {"id": "ps", "name": "PiShock", "service": "pishock"}
+  ],
+  "devices": [
+    {"num": 1, "name": "Arm", "service": "openshock", "comm": "http", "account": "home",
+     "shocker_id": "<shocker uuid>", "cap_shock": 60, "cap_vibrate": 100, "dose_budget": 60, "cooldown_rate": 1},
+    {"num": 2, "name": "Thigh", "service": "pishock", "comm": "http", "account": "ps",
+     "shocker_id": "<shocker id>", "cap_shock": 40, "cap_vibrate": 100, "dose_budget": 60, "cooldown_rate": 1}
+  ],
+  "groups": [{"name": "all", "devices": [1, 2]}]
+}
+```
+
+Store a key (read from stdin):
+
+```sh
+shockbridge -set-secret account:home
+```
+
+Without a keyring (headless Linux), set `SHOCKBRIDGE_SECRET_ACCOUNT_HOME` instead.
+
 ## Layout
 
 | Package | Does |
@@ -39,7 +67,9 @@ The control API listens on `ws://127.0.0.1:47170`. Each WebSocket text message i
 | `internal/control` | Control API line parser and reply formatting |
 | `internal/cue` | Cue parser and compiler to timed events on the 50 ms grid |
 | `internal/engine` | Cue library, slots, devices, groups, value pipeline, dose budget, playback |
-| `internal/device` | Driver interface; `mock` records commands |
+| `internal/device` | Driver interface; `openshock` and `pishock` cloud HTTP drivers; `mock` records commands |
+| `internal/config` | Settings file: accounts, devices, groups |
+| `internal/secrets` | System keyring, with an environment fallback |
 | `internal/server` | Local WebSocket server for the control API |
 | `internal/shell` | Boundary between the core and any GUI; `Headless` shell |
 
@@ -47,6 +77,6 @@ The core never imports a GUI toolkit. GUIs implement `shell.Shell` and talk to t
 
 ## Not done yet
 
-- PiShock and OpenShock drivers (HTTP, WebSocket, serial)
-- Settings file, keyring storage, desktop shell (Wails), start at login
+- PiShock broker and OpenShock Live Control (WebSocket), serial drivers
+- Desktop shell (Wails), start at login
 - Layer overlap (`O2`), dose persistence across restarts, `BS`/`BL`/`BQ`

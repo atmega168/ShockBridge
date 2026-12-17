@@ -67,19 +67,25 @@ type Device struct {
 	bucket *Bucket
 	player *player
 	mu     sync.Mutex // serialises driver calls
+	busyTo time.Time  // when the last command sent ends
 }
 
 func (d *Device) send(ctx context.Context, op device.Op, value int, dur time.Duration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if end := time.Now().Add(dur); end.After(d.busyTo) {
+		d.busyTo = end
+	}
 	return d.driver.Send(ctx, op, value, dur)
 }
 
+// stopOutput stops the device if a command it was sent may still be running.
 func (d *Device) stopOutput() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.driver.Caps().CanStop {
+	if d.driver.Caps().CanStop && time.Now().Before(d.busyTo) {
 		_ = d.driver.Stop(context.Background())
+		d.busyTo = time.Time{}
 	}
 }
 
@@ -252,4 +258,17 @@ func fmtKV(kv ...any) string {
 		b = append(b, fmt.Sprintf("%v:%s", kv[i], v))
 	}
 	return strings.Join(b, " ")
+}
+
+// SetGroup creates or replaces a group of existing devices.
+func (e *Engine) SetGroup(name string, nums []int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, n := range nums {
+		if _, ok := e.devices[n]; !ok {
+			return fmt.Errorf("group %q: device %d not found", name, n)
+		}
+	}
+	e.groups[name] = append([]int(nil), nums...)
+	return nil
 }
