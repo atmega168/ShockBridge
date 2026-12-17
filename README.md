@@ -1,0 +1,52 @@
+# ShockBridge
+
+Local bridge app that plays timed cues on PiShock and OpenShock devices, with per-device limits and a dose budget. Runs in the tray or headless.
+
+**Status:** early development. This build is headless and only drives mock devices.
+
+## Run
+
+Go 1.27 or later.
+
+```sh
+go run ./cmd/shockbridge -mock 2 -v
+```
+
+The control API listens on `ws://127.0.0.1:47170`. Each WebSocket text message is one line; every line gets one `ok` or `err` reply, and `ev` lines arrive in between.
+
+```text
+> BH W"Test console" N1
+< ok N1 name:ShockBridge version:0.1.0 proto:1 client:1
+> DA D1 E1
+< ok
+> CW C"hit" B"S30 ~ S30 [S50 S50]"
+< ok period:1
+> SL S1 C"hit" V80
+< ok
+> PV S1 D1 L2
+< ok dose:55.0 free:100.0 fits:1
+> PL S1 D1
+< ok
+< ev start S1 C"hit" D1
+< ev end S1 C"hit" D1
+```
+
+## Layout
+
+| Package | Does |
+| --- | --- |
+| `cmd/shockbridge` | Entry point (headless for now) |
+| `internal/control` | Control API line parser and reply formatting |
+| `internal/cue` | Cue parser and compiler to timed events on the 50 ms grid |
+| `internal/engine` | Cue library, slots, devices, groups, value pipeline, dose budget, playback |
+| `internal/device` | Driver interface; `mock` records commands |
+| `internal/server` | Local WebSocket server for the control API |
+| `internal/shell` | Boundary between the core and any GUI; `Headless` shell |
+
+The core never imports a GUI toolkit. GUIs implement `shell.Shell` and talk to the core through `shell.Bridge`.
+
+## Not done yet
+
+- PiShock and OpenShock drivers (HTTP, WebSocket, serial)
+- Settings file, keyring storage, desktop shell (Wails), start at login
+- Layer overlap (`O2`), dose persistence across restarts, `BS`/`BL`/`BQ`
